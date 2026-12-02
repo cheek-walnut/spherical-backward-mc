@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.33"]
+build-backend = "hatchling.build"
+
+[project]
+name = "spherical-backward-mc"
+version = "0.1.0"
+description = "Backward Monte Carlo reference for spherical twilight radiance"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "netCDF4>=1.7.2"]
+
+[tool.hatch.build]
+reproducible = true
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/.github/workflows/test.yml", "/.gitignore", "/CITATION.cff", "/CHANGELOG.md",
+    "/DATA_RIGHTS.md", "/LICENSE", "/LIMITATIONS.md", "/METHOD.md", "/README.md", "/REPRODUCE.md",
+    "/gmc/*.py", "/historical/*.py", "/bin/*.py", "/tests/*.py",
+    "/runs/*.csv", "/runs/inputs/*.sha256", "/examples/layers/**/*.dat", "/examples/layers/**/*.cdl",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["gmc", "historical"]
+
+[tool.hatch.build.targets.wheel.shared-data]
+bin = "share/spherical-backward-mc/bin"
+tests = "share/spherical-backward-mc/tests"
+runs = "share/spherical-backward-mc/runs"
+examples = "share/spherical-backward-mc/examples"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,105 @@
+# Estimating twilight intensity
+
+The observable is the radiance in the observer's viewing direction divided by the normal-incidence solar irradiance $E_0$.
+The Sun is a collimated, unpolarised source.
+The estimator follows straight rays through concentric shells of uniform optical properties.
+Each path carries an adjoint Stokes row $a=(a_I,a_Q,a_U)$.
+Its initial value $(1,0,0)$ selects intensity at the observer.
+The default Rayleigh depolarisation factor is 0.03.
+The code rotates the Stokes row into and out of the scattering plane at each event.
+The aerosols use tabulated $P_{11}$ and depolarise the scattered light. [Estimator](gmc/estimator.py) · [Phase matrices](gmc/phase.py) · [Optical inputs](gmc/optics.py)
+
+## Light received from one segment
+
+Let $t$ be distance along the current look direction $\hat d$, up to the next boundary at distance $D$.
+Let $T(t)=\exp[-\tau(t)]$ be transmittance back to the segment origin.
+Let $T_\odot(t)$ be transmittance from the point to the Sun in direction $\hat s$.
+The Earth's shadow gives $T_\odot=0$.
+Write $\beta_s$ for the total scattering coefficient and $M$ for the scattering-fraction-weighted Mueller matrix.
+Its intensity phase function has mean one over solid angle.
+With $e_I=(1,0,0)^T$, sunlight scattered into the segment contributes
+
+$$
+\int_0^D T(t)\,\beta_s(t)\,T_\odot(t)\,
+       a M(-\hat s,-\hat d)e_I\,\frac{dt}{4\pi}.
+$$
+
+Cuts in distance and in integrated scattering coefficient divide the segment into intervals.
+A uniform draw in each interval estimates its integral as width times integrand.
+At a Lambertian ground endpoint the direct score also includes
+$a_I T(D) A \max(0,\hat n\cdot\hat s)T_\odot(D)/\pi$.
+Here $A$ is ground albedo and $\hat n$ is the surface normal.
+A ray leaving the atmosphere has no boundary score. [Segment and surface scores](gmc/estimator.py) · [Interval construction](gmc/guide.py)
+
+## Sampling the next event
+
+For interval $j=[l_j,h_j]$, the analogue collision mass is $m_j=T(l_j)-T(h_j)$.
+A ground endpoint has mass $T(D)$.
+A top endpoint has mass zero.
+Normalising these masses gives event probabilities $p^a$, conditional on collision for a ray leaving the atmosphere.
+The guide weights each interval by its width times $T\beta_s$ times the estimated source at the sampled point.
+Its ground weight is $T(D)A$ times an estimated mean radiance.
+Normalising these weights gives $p^g$.
+The actual probability of event $j$ is $p_j=\alpha_s p^a_j+(1-\alpha_s)p^g_j$.
+The sampler uses $p^a$ alone when the guide weights sum to zero. [Event probabilities](gmc/estimator.py)
+
+Within a selected interval, the conditional density is $T(t)\beta_e(t)/m_j$, where $\beta_e$ is extinction.
+Dividing the physical scattering density $T(t)\beta_s(t)$ by the full sampling density gives $(\beta_s/\beta_e)m_j/p_j$.
+The discrete ground weight is $T(D)A/p_{\rm ground}$.
+Reflection retains the intensity component and draws the next direction from the Lambert cosine law. [Continuation weights](gmc/estimator.py)
+
+At a scattering event, the guide gives direction cell $c$ a mass proportional to its central $P_{11}$, stored radiance and solid angle $\Omega_c$.
+The sampler draws uniformly in solid angle within the selected cell.
+For normalised cell mass $b_c$, the density at the new look direction $\omega$ is
+
+$$
+q(\omega)=\alpha_d q_{\rm phase}(\omega)+(1-\alpha_d)b_c/\Omega_c .
+$$
+
+Both sampling branches evaluate this full density at the direction drawn.
+The angular update multiplies the path row by $M(-\omega,-\hat d)/(4\pi q(\omega))$.
+For aerosols, linear inversion of the tabulated cumulative probability gives a piecewise constant sampling density in scattering cosine.
+The physical phase matrix uses the interpolated phase function.
+A dark guide uses the phase sampler alone. [Direction sampler](gmc/estimator.py) · [Phase density](gmc/phase.py) · [Density tests](tests/test_phase.py)
+
+## Why the guide preserves the expectation
+
+The Figure 1 and Figure 3(d) guides start from the solver's own single-scattering field with direct ground light.
+Each pass projects that field onto six real spherical harmonics through degree two.
+It then integrates the resulting source along rays.
+Figure 1 uses five passes.
+Figure 3(d) uses ten. [Field projection](gmc/guide.py) · [Pass counts](gmc/build.py) · [Published comparison](https://github.com/cheek-walnut/sosfuse2/blob/v1.10.5/docs/VALIDATION.md#backward-monte-carlo-reference-1104)
+
+Only the earlier deep-angle comparison offers an engine-moment guide read from a separate file.
+The transport code never imports sosfuse2.
+Conditional on a path and its sampled segment points, let $P$ be the actual continuation law and $K$ the physical transport kernel.
+Positive analogue and phase shares give $P$ support wherever $K$ contributes.
+Sampling with weight $dK/dP$ then gives $\mathbb{E}_P[(dK/dP)F]=\int F\,dK$ for the remaining path score $F$.
+Roulette with survival probability $r>0$ has mean multiplier $r(1/r)=1$.
+The direct segment score integrates to its physical value in expectation.
+Iteration recovers the scattering series for finite expected radiance.
+An engine field can therefore change sampling variance without changing the expected intensity. [Historical field reader](bin/deep_check.py) · [Historical weights](historical/estimator.py) · [Tests with deliberately inaccurate guides](tests/test_estimator.py)
+
+The guided sweep sets its roulette scale $R$ to the guide radiance in the initial view.
+Its default survival probability is $r=\mathrm{clip}(a_I(L_{\rm guide}+0.001R)/R,0.05,1)$ after the event.
+The unguided sweep uses $r=\mathrm{clip}(a_I/0.25,0.05,1)$.
+The current estimator raises an error if a path survives the default limit of 400 events. [Sweep parameters](bin/sweep.py) · [Survival law and limit](gmc/estimator.py)
+
+The historical runner reports the number of capped paths.
+The archived summaries omit this count. [Event-limit test](tests/test_estimator.py) · [Historical runner](bin/deep_check.py) · [Archived columns](runs/deep_check.csv)
+
+## Reading the scores
+
+The total includes atmospheric scattering and ground reflection.
+The column `a3p` gives the intensity from at least three atmospheric scatterings without ground reflection.
+The corresponding contribution from paths with ground reflection is `g3p`.
+The sweep adds these contributions per path before estimating their combined standard error.
+The spectral archive calls the combined mean `high_I`. [Order assignment](gmc/estimator.py) · [Per-path sum](bin/sweep.py) · [Archived columns](runs/figure1.csv)
+
+| Check | Quantity tested |
+|---|---|
+| [Geometry](tests/test_geometry.py) | Slant columns against distance stepping, partial-column inversion and rays leaving the surface. |
+| [Scattering](tests/test_phase.py) | Intensity after two Rayleigh scatterings, rotation invariance and the angular sampling density. |
+| [Estimator](tests/test_estimator.py) | Directional moments, guided and unguided means, point and segment scores, and surviving weights on a second segment. |
+| [Guide and sweep](tests/test_build.py) | Guide-cache identity, repeated projection, fixed path counts and repeatability. |
+| [Aggregation](tests/test_audit.py) | Path-weighted spectra, complete seed luminances, choice of engine denominator and E1 intensity units. |

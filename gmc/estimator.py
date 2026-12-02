@@ -1,0 +1,257 @@
+"""Backward Monte Carlo for the intensity at one observer and view direction, unit solar irradiance.
+
+A path state is (x, d, a, na, ng): position, look direction, the adjoint Stokes row vector with every weight folded in,
+and the numbers of atmospheric scatterings and ground reflections behind it. On every segment (x along d to the ground
+or the top):
+
+1. Direct score. Light that comes from the sun and is scattered once more on this segment, or reflected by the ground at
+   its end. mode 'segment': stratified jittered nodes over the whole segment. mode 'point': the classical local estimate
+   at the next vertex (step 2). A scattering score goes to order (na + 1, ng), a ground score to (na, ng + 1).
+2. Continuation. One event from a single measure: a density over the segment plus an atom at the ground end. The event
+   probability mixes the analogue law (collision forced when the segment ends at the top) with guide masses; the vertex
+   inside a chosen stratum follows the analogue conditional density. The weight is the physical kernel over the
+   probability actually used.
+3. Direction. A mixture of the phase function and guide cells, evaluated for whichever branch produced the sample.
+4. Roulette with survival probability r in [r_min, 1]; survivors are divided by r.
+
+A path reflected by the ground continues from the reflection point itself (Shells.trace handles a start on the surface).
+Paths end by roulette only; run() raises if any is still alive after max_events events.
+
+The guide enters only the probabilities of steps 2 to 4.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+
+from gmc.optics import validate_coefficients
+from gmc.sampling import collision_depth, collision_masses, validate_sampling
+
+from . import phase
+from .geometry import Shells
+from .guide import lit, strata, sun_transmittance
+
+ORDERS = ('total', 'a1', 'a2', 'a3p', 'g12', 'g3p')  # a*: no ground reflection, by atmospheric scatterings; g*: with one
+
+
+@dataclass
+class Config:
+    opt: object
+    sun: np.ndarray  # unit vector towards the sun
+    x0: np.ndarray
+    d0: np.ndarray
+    mode: str = 'segment'  # 'segment' or 'point'
+    guide: object = None
+    nodes: int = 16
+    alpha_s: float = 0.3  # analogue share of the distance mixture
+    alpha_d: float = 0.3  # phase-function share of the direction mixture
+    ref: float = 1.0  # roulette scale: importance = a_I (L_guide + floor) / ref, or a_I / ref without a guide
+    floor: float = 0.0
+    r_min: float = 0.05
+    max_events: int = 400
+    guide_orders: int = None  # use the guide only while a path has fewer atmospheric scatterings (None: always)
+    shells: object = None
+
+    def __post_init__(self):
+        validate_sampling(self)
+
+
+def event_masses(cfg, ray, edges, tau_edges, t, k, tau, x, d, off=None):
+    """Probabilities of the continuation events: one per stratum (m, n) and one for the ground end (m,).
+    off: paths that use the analogue law alone (guide_orders reached)."""
+    opt = cfg.opt
+    analog, t_end = collision_masses(tau_edges)
+    ground = np.where(ray.ground, t_end, 0.0)
+    norm = analog.sum(1) + ground
+    norm = np.where(norm > 0, norm, 1.0)  # nothing to hit: all probabilities stay zero and the path ends
+    analogue_scatter, analogue_ground = analog / norm[:, None], ground / norm
+    if cfg.guide is None:
+        return analog, analogue_scatter, analogue_ground
+    sh = cfg.shells
+    layer = np.minimum(sh.layer[k], sh.n - 1)
+    pos = x[:, None, :] + (t - ray.t0[:, None])[..., None] * d[:, None, :]
+    src, _ = cfg.guide.source(pos, np.broadcast_to(d[:, None, :], pos.shape), cfg.sun)
+    guide_mass = np.diff(edges, axis=1) * opt.sca_total[layer] * np.exp(-tau) * src
+    end = x + ray.length[:, None] * d
+    _, mean = cfg.guide.source(end, d, cfg.sun)
+    guide_ground_mass = np.where(ray.ground, t_end * opt.albedo * mean, 0.0)
+    guide_total = guide_mass.sum(1) + guide_ground_mass
+    use_guide = guide_total > 0
+    if off is not None:
+        use_guide = use_guide & ~off
+    guide_share = np.where(use_guide, 1 - cfg.alpha_s, 0.0)
+    guide_total = np.where(use_guide, guide_total, 1.0)
+    analogue_share = 1 - guide_share
+    scatter = analogue_share[:, None] * analogue_scatter + guide_share[:, None] * guide_mass / guide_total[:, None]
+    ground = analogue_share * analogue_ground + guide_share * guide_ground_mass / guide_total
+    return analog, scatter, ground
+
+
+def direction(cfg, x, d_old, frac, rng, off=None):
+    """New look directions at scattering points x and the density per steradian actually used for them.
+    off: paths that sample the phase function alone (guide_orders reached)."""
+    opt, m = cfg.opt, len(x)
+    if cfg.guide is None:
+        return phase.sample(opt, frac, d_old, rng)
+    g = cfg.guide
+    dirs, rad = g.cells(x, cfg.sun)
+    mu = np.clip(np.einsum('mear,mr->mea', dirs, d_old), -1, 1)
+    # Also cover guides supplied in memory without an NPZ load.
+    with np.errstate(over='raise', invalid='raise'):
+        mass = (phase.p11(opt, frac[:, None, None, :], mu) * rad * g.omega[None]).reshape(m, -1)
+        tot = mass.sum(1)
+    ok = tot > 0
+    if off is not None:
+        ok = ok & ~off
+    prob = np.where(ok[:, None], mass / np.where(ok, tot, 1.0)[:, None], 0.0)
+    use_cell = ok & (rng.random(m) >= cfg.alpha_d)
+    d_new, _ = phase.sample(opt, frac, d_old, rng)
+    if use_cell.any():
+        cdf = np.cumsum(prob[use_cell], axis=1)
+        pick = np.minimum((cdf < (rng.random(use_cell.sum()) * cdf[:, -1])[:, None]).sum(1), prob.shape[1] - 1)
+        n_az = g.omega.shape[1]
+        d_new[use_cell] = g.sample_in_cell(x[use_cell], cfg.sun, pick // n_az, pick % n_az, rng)
+    ie, ia = g.cell_of(x, d_new, cfg.sun)
+    cell_pdf = prob.reshape(m, g.ne, -1)[np.arange(m), ie, ia] / g.omega[ie, ia]
+    ph_pdf = phase.sampling_pdf(opt, frac, np.clip(np.einsum('ij,ij->i', d_new, d_old), -1, 1))
+    share = np.where(ok, cfg.alpha_d, 1.0)
+    return d_new, share * ph_pdf + (1 - share) * cell_pdf
+
+
+@dataclass
+class Paths:
+    """Live paths: row in the score table, position, look direction, adjoint Stokes row, scatterings, reflections."""
+    idx: np.ndarray
+    x: np.ndarray
+    d: np.ndarray
+    a: np.ndarray
+    na: np.ndarray
+    ng: np.ndarray
+
+
+def start(cfg, m):
+    a = np.zeros((m, 3))
+    a[:, 0] = 1.0
+    return Paths(np.arange(m), np.broadcast_to(cfg.x0, (m, 3)).astype(float), np.broadcast_to(cfg.d0, (m, 3)).astype(float), a,
+                 np.zeros(m, int), np.zeros(m, int))
+
+
+def _add(score, rows, value, n_atm, n_ground):
+    score[rows, 0] += value
+    col = np.where(n_ground > 0, np.where(n_atm >= 3, 5, 4), np.minimum(n_atm, 3))
+    np.add.at(score, (rows, col), value)
+
+
+def advance(cfg, paths, rng, score, stats):
+    """One segment for every live path: direct scores into score, then one continuation event. Returns the survivors."""
+    opt, sun = cfg.opt, cfg.sun
+    if cfg.shells is None:
+        cfg.shells = Shells(opt.z, opt.radius)
+    sh = cfg.shells
+    sca = opt.sca_total
+    frac_layer = opt.sca / np.maximum(sca, 1e-300)[:, None]
+    single_scattering_albedo = np.divide(sca, opt.ext, out=np.zeros_like(sca), where=opt.ext > 0)
+    idx, x, d, a, na, ng = paths.idx, paths.x, paths.d, paths.a, paths.na, paths.ng
+    n = len(idx)
+    stats['segments'] += n
+    ray = sh.trace(x, d)
+    cum_e, c_e = ray.cumulative(opt.ext)
+    cum_s, c_s = ray.cumulative(sca)
+    edges = strata(ray, cum_s, c_s, cfg.nodes)
+    tau_edges, _ = ray.partial(cum_e, c_e, edges)
+    tau_edges[:, -1] = cum_e[:, -1]
+    t = edges[:, :-1] + rng.random((n, cfg.nodes)) * np.diff(edges, axis=1)
+    tau, k = ray.partial(cum_e, c_e, t)
+    end = x + ray.length[:, None] * d
+    t_end = np.exp(-cum_e[:, -1])
+    # ground direct score, the same in both modes
+    mu0 = np.maximum(end @ sun, 0) / np.linalg.norm(end, axis=1)
+    gsel = ray.ground & (mu0 > 0)
+    if gsel.any():
+        tg = sun_transmittance(sh, opt.ext, end, sun, gsel)
+        _add(score, idx[gsel], (a[:, 0] * t_end * opt.albedo * mu0 * tg / np.pi)[gsel], na[gsel], ng[gsel] + 1)
+    if cfg.mode == 'segment':
+        layer = np.minimum(sh.layer[k], sh.n - 1)
+        pos = x[:, None, :] + (t - ray.t0[:, None])[..., None] * d[:, None, :]
+        ts = sun_transmittance(sh, opt.ext, pos, sun, lit(pos, sun, opt.radius))
+        has = ts.any(1)
+        if has.any():
+            r, c = np.nonzero(ts[has] > 0)
+            rows = np.nonzero(has)[0][r]
+            z = phase.row_times_mueller(a[rows], opt, frac_layer[layer[rows, c]], np.broadcast_to(-sun, (len(rows), 3)), -d[rows])
+            val = (np.diff(edges, axis=1)[rows, c] * sca[layer[rows, c]] * np.exp(-tau[rows, c]) * ts[rows, c] * z[:, 0]
+                   / phase.FOUR_PI)
+            tot = np.zeros(n)
+            np.add.at(tot, rows, val)
+            _add(score, idx[has], tot[has], na[has] + 1, ng[has])
+    # continuation event
+    off = None if cfg.guide is None or cfg.guide_orders is None else na >= cfg.guide_orders
+    analog, ps, pg = event_masses(cfg, ray, edges, tau_edges, t, k, tau, x, d, off=off)
+    possible = ps.sum(1) + pg > 0
+    u = rng.random(n)
+    cdf = np.cumsum(ps, axis=1)
+    to_ground = u >= cdf[:, -1]
+    to_ground &= pg > 0
+    j = np.minimum((cdf < u[:, None]).sum(1), cfg.nodes - 1)
+    # the last stratum with positive probability absorbs round-off when the ground atom is empty
+    bad = ~to_ground & (ps[np.arange(n), j] <= 0)
+    if bad.any():
+        j[bad] = (ps[bad] > 0).cumsum(1).argmax(1)
+    rows = np.arange(n)
+    target = collision_depth(tau_edges[rows, j], tau_edges[rows, j + 1], analog[rows, j], rng.random(n))
+    tv, kv = ray.invert(cum_e, c_e, target[:, None])
+    vertex_layer = np.minimum(sh.layer[kv[:, 0]], sh.n - 1)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        scatter_weight = np.where(ps[rows, j] > 0, single_scattering_albedo[vertex_layer] * analog[rows, j] / ps[rows, j], 0.0)
+        ground_weight = np.where(pg > 0, t_end * opt.albedo / pg, 0.0)
+    x_new = np.where(to_ground[:, None], end, x + (tv[:, 0] - ray.t0)[:, None] * d)
+    frac = frac_layer[vertex_layer]
+    if cfg.mode == 'point':
+        pv = ~to_ground
+        if pv.any():
+            ts = sun_transmittance(sh, opt.ext, x_new, sun, pv & lit(x_new, sun, opt.radius))
+            z = phase.row_times_mueller(a, opt, frac, np.broadcast_to(-sun, (n, 3)), -d)
+            val = scatter_weight * ts * z[:, 0] / phase.FOUR_PI
+            sel = pv & (val != 0)
+            _add(score, idx[sel], val[sel], na[sel] + 1, ng[sel])
+    # direction and the weight of the event
+    d_new = np.empty_like(d)
+    a_new = np.empty_like(a)
+    g = to_ground
+    if g.any():
+        normal = end[g] / np.linalg.norm(end[g], axis=1, keepdims=True)
+        d_new[g] = phase.rotate_about(normal, np.sqrt(rng.random(g.sum())), rng.random(g.sum()) * 2 * np.pi)
+        a_new[g] = 0.0
+        a_new[g, 0] = a[g, 0] * ground_weight[g]
+    v = ~g
+    if v.any():
+        dn, q = direction(cfg, x_new[v], d[v], frac[v], rng, off=None if off is None else off[v])
+        d_new[v] = dn
+        a_new[v] = phase.row_times_mueller(a[v], opt, frac[v], -dn, -d[v]) * (scatter_weight[v] / (phase.FOUR_PI * np.where(scatter_weight[v] == 0, 1.0, q)))[:, None]
+    na = na + v
+    ng = ng + g
+    stats['events'] += n
+    # roulette
+    if cfg.guide is None:
+        imp = a_new[:, 0] / cfg.ref
+    else:
+        imp = a_new[:, 0] * (cfg.guide.radiance(x_new, d_new, sun) + cfg.floor) / cfg.ref
+    r = np.clip(imp, cfg.r_min, 1.0)
+    keep = (rng.random(n) < r) & (a_new[:, 0] > 0) & possible
+    a_new /= r[:, None]
+    return Paths(idx[keep], x_new[keep], d_new[keep], a_new[keep], na[keep], ng[keep])
+
+
+def run(cfg, m, rng):
+    """m independent paths. Returns per-path scores, shape (m, len(ORDERS)), and counters."""
+    validate_sampling(cfg)
+    validate_coefficients(cfg.opt)
+    score = np.zeros((m, len(ORDERS)))
+    stats = {'events': 0, 'segments': 0}
+    paths = start(cfg, m)
+    for _ in range(cfg.max_events):
+        if not len(paths.idx):
+            break
+        paths = advance(cfg, paths, rng, score, stats)
+    if len(paths.idx):  # their later scores would be missing from every order column
+        raise RuntimeError(f'{len(paths.idx)} of {m} paths are still alive after max_events={cfg.max_events}')
+    return score, stats
