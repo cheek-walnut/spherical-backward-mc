@@ -13,6 +13,8 @@ It computes an independent transport solution without importing sosfuse2. [Trans
 
 In the archived 555.8 nm runs, the five-pass guide was about 2,900 times as efficient as the unguided estimator at 105° and about 6,600 times as efficient at 108°.
 Efficiency is $1 / [(\mathrm{SE}(I)/I)^2 t_{\mathrm{CPU}}]$ for the pooled total intensity $I$ and the summed sampling CPU seconds $t_{\mathrm{CPU}}$.
+These factors count sampling CPU time only; building the guide is a separate one-time cost for each state and wavelength.
+Earlier work on backward twilight Monte Carlo and on guided sampling is listed under [Related methods](METHOD.md#related-methods).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/mystic-agreement-dark.png">
