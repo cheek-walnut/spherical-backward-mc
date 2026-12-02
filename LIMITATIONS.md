@@ -13,6 +13,13 @@ Each uncertainty below is one propagated standard error in percentage points. [V
 | At least three atmospheric scatterings, including paths with ground reflection | `high_I` | −3.88% ± 2.44% |
 | Total intensity | `I` | −1.68% ± 1.10% |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/deep-108-dark.png">
+  <img src="docs/figures/deep-108-light.png" alt="Unguided versus guided intensity differences for three scattering contributions at 108 degrees, with one-standard-error whiskers">
+</picture>
+
+Points show unguided/guided − 1 and whiskers show one propagated standard error.
+
 The unguided paths use the same transport implementation as the guided paths.
 MYSTIC supplies no independent all-order reference for this view at 108°.
 The deterministic quadrature tests exactly two atmospheric scatterings with no ground reflection.

@@ -6,6 +6,24 @@ An approximate radiance field guides the sampling of rare paths in deep twilight
 The solver reads the same layer optics used in the sosfuse2 comparisons.
 It computes an independent transport solution without importing sosfuse2. [Transport equations](METHOD.md)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/guide-efficiency-dark.png">
+  <img src="docs/figures/guide-efficiency-light.png" alt="Sampling efficiency at 105 and 108 degrees for the unguided estimator and the one-pass and five-pass guides">
+</picture>
+
+In the archived 555.8 nm runs, the five-pass guide was about 2,900 times as efficient as the unguided estimator at 105° and about 6,600 times as efficient at 108°.
+Efficiency is $1 / [(\mathrm{SE}(I)/I)^2 t_{\mathrm{CPU}}]$ for the pooled total intensity $I$ and the summed sampling CPU seconds $t_{\mathrm{CPU}}$.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/mystic-agreement-dark.png">
+  <img src="docs/figures/mystic-agreement-light.png" alt="MYSTIC and backward Monte Carlo intensity differences with combined standard errors at five solar zenith angles">
+</picture>
+
+The panels show state A MYSTIC/MC − 1 with bands at ±1 and ±2 combined standard errors around zero and a short line for the weighted mean, using [MYSTIC values from sosfuse2 v1.10.5 docs/validation (CC0)](https://github.com/cheek-walnut/sosfuse2/tree/v1.10.5/docs/validation).
+The inverse-variance weighted mean differences range from −0.22% to −0.02% across the five solar zenith angles, each within 1.5 standard errors of zero, with χ²/N from 0.75 to 1.08.
+
+Engine comparison in [sosfuse2 v1.10.5 docs/VALIDATION.md Figure 1](https://github.com/cheek-walnut/sosfuse2/blob/v1.10.5/docs/VALIDATION.md#L12-L19).
+
 **Validation.** The IPRT E1 benchmark checks pure Rayleigh intensity against SMART-G.
 MYSTIC provides an external intensity comparison for the Figure 1 view through a solar zenith angle of 105°.
 At 108°, the unguided check on orders three and higher covers one wavelength and one view.

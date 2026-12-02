@@ -88,6 +88,13 @@ The current estimator raises an error if a path survives the default limit of 40
 The historical runner reports the number of capped paths.
 The archived summaries omit this count. [Event-limit test](tests/test_estimator.py) · [Historical runner](bin/deep_check.py) · [Archived columns](runs/deep_check.csv)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/guide-efficiency-dark.png">
+  <img src="docs/figures/guide-efficiency-light.png" alt="Sampling efficiency at 105 and 108 degrees for the unguided estimator and the one-pass and five-pass guides">
+</picture>
+
+Efficiency is $1 / [(\mathrm{SE}(I)/I)^2 t_{\mathrm{CPU}}]$. [Deep-angle runs](runs/deep_check.csv)
+
 ## Reading the scores
 
 The total includes atmospheric scattering and ground reflection.

@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gmc.methods import estimator_name, run_files
 
 RUNS = Path(__file__).resolve().parents[1] / 'runs'
+MYSTIC_TABLES = ('mystic_compare', 'mystic_compare_102', 'mystic_compare_105')
 TABLES = ('backward_mc_spectra', 'engine_grid_mc_556nm', 'backward_mc_93_luminance',
-          'backward_mc_states', 'backward_mc_states_grid', 'mystic_compare',
-          'mystic_compare_102', 'mystic_compare_105')
+          'backward_mc_states', 'backward_mc_states_grid', *MYSTIC_TABLES)
 
 
 def read(path):
@@ -50,22 +50,31 @@ def sweep_row(path):
                 'high_I': rec['mean'][high], 'high_I_se': rec['se'][high]}
 
 
+def spectrum_key(sza, wavelength_nm):
+    return sza, round(float(wavelength_nm), 3)
+
+
+def pooled_spectra(records):
+    for sza, rows in group(records, 'sza'):
+        for _, samples in group(rows, 'wl'):
+            i, se = pool(samples, 'I')
+            high, high_se = pool(samples, 'high_I')
+            key = spectrum_key(sza, samples[0]['wavelength_nm'])
+            n = sum(int(r['paths']) for r in samples)
+            yield key, i, se, len(samples), n, high, high_se
+
+
 def spectra(records, tables):
     print('Figure 1: SZA wavelength_nm runs paths I SE high_I high_SE')
     cells = {}
-    for sza, rows in group(records, 'sza'):
-        for wl, samples in group(rows, 'wl'):
-            i, se = pool(samples, 'I')
-            high, high_se = pool(samples, 'high_I')
-            key = sza, round(float(samples[0]['wavelength_nm']), 3)
-            n = sum(int(r['paths']) for r in samples)
-            cells[key] = i, se, len(samples), n
-            print(*key, len(samples), n, i, se, high, high_se)
+    for key, i, se, runs, paths, high, high_se in pooled_spectra(records):
+        cells[key] = i, se, runs, paths
+        print(*key, runs, paths, i, se, high, high_se)
     for sza, rows in group(tables.get('backward_mc_spectra', []), 'sza_deg'):
         diffs, ratios = [], []
         same_counts = 0
         for row in rows:
-            key = sza, round(float(row['wavelength_nm']), 3)
+            key = spectrum_key(sza, row['wavelength_nm'])
             if key in cells:
                 i, _, runs, paths = cells[key]
                 diffs.append(abs(i / float(row['mc_I']) - 1))
@@ -79,32 +88,47 @@ def spectra(records, tables):
             for row in rows:
                 if row['grid'] in ('default', 'heights_chi_0.25'):
                     print(f"Table 21 {sza} {row['grid']} {100*(cells[sza, 555.833][0]/float(row['engine_I'])-1):+.3f}%")
-    for name in ('mystic_compare', 'mystic_compare_102', 'mystic_compare_105'):
+    for sza, count, points, difference, se in mystic_comparisons(cells, tables):
+        print(f'Table 19 {sza} ({len(points)}/{count} wavelengths) MYSTIC/MC-1 '
+              f'{difference:+.3f} ± {se:.3f}%')
+
+
+def mystic_comparisons(cells, tables):
+    """Match spectra and return wavelength residuals, combined SEs and weighted summaries."""
+    for name in MYSTIC_TABLES:
         for sza, rows in group(tables.get(name, []), 'sza_deg'):
             weighted = weight_sum = 0.
-            used = 0
+            points = []
             for row in rows:
-                cell = cells.get((sza, round(float(row['wavelength_nm']), 3)))
+                key = spectrum_key(sza, row['wavelength_nm'])
+                cell = cells.get(key)
                 if cell is None or cell[0] == 0:
                     continue
-                mc, se, _, _ = cell
+                mc, se = cell[:2]
                 mystic = float(row['mystic_I'])
                 error = hypot(float(row['mystic_I_se'])/mc, mystic*se/mc**2)
+                difference = mystic/mc-1
                 weight_sum += 1/error**2
-                weighted += (mystic/mc-1)/error**2
-                used += 1
-            if used:
-                print(f'Table 19 {sza} ({used}/{len(rows)} wavelengths) MYSTIC/MC-1 '
-                      f'{100*weighted/weight_sum:+.3f} ± {100/sqrt(weight_sum):.3f}%')
+                weighted += difference/error**2
+                points.append((key[1], 100*difference, 100*error))
+            if points:
+                yield sza, len(rows), points, 100*weighted/weight_sum, 100/sqrt(weight_sum)
+
+
+def deep_differences(records):
+    for sza, rows in group(records, 'sza'):
+        unguided = [r for r in rows if estimator_name(r['estimator']) == 'unguided']
+        guided = [r for r in rows if estimator_name(r['estimator']) != 'unguided']
+        for field in ('I', 'high_I', 'a3p'):
+            a, sa = pool(unguided, field)
+            b, sb = pool(guided, field)
+            yield sza, field, 100*(a/b-1), 100*hypot(sa/b, a*sb/b**2)
 
 
 def deep_check(records):
     print('Deep check: SZA order unguided/guided-1 (%) SE (%)')
-    for sza, rows in group(records, 'sza'):
-        for field in ('I', 'high_I', 'a3p'):
-            a, sa = pool([r for r in rows if estimator_name(r['estimator']) == 'unguided'], field)
-            b, sb = pool([r for r in rows if estimator_name(r['estimator']) != 'unguided'], field)
-            print(sza, field, f'{100*(a/b-1):+.3f}', f'{100*hypot(sa/b, a*sb/b**2):.3f}')
+    for sza, field, difference, se in deep_differences(records):
+        print(sza, field, f'{difference:+.3f}', f'{se:.3f}')
 
 
 def luminances(paths, optics):

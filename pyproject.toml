@@ -14,6 +14,7 @@ dependencies = ["numpy>=2.0"]
 
 [project.optional-dependencies]
 test = ["pytest>=7", "netCDF4>=1.7.2"]
+plot = ["matplotlib>=3.8"]
 
 [tool.hatch.build]
 reproducible = true
@@ -24,6 +25,7 @@ include = [
     "/DATA_RIGHTS.md", "/LICENSE", "/LIMITATIONS.md", "/METHOD.md", "/README.md", "/REPRODUCE.md",
     "/gmc/*.py", "/historical/*.py", "/bin/*.py", "/tests/*.py",
     "/runs/*.csv", "/runs/inputs/*.sha256", "/examples/layers/**/*.dat", "/examples/layers/**/*.cdl",
+    "/docs/figures/*.png",
 ]
 
 [tool.hatch.build.targets.wheel]

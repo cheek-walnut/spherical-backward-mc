@@ -40,6 +40,12 @@ Use v1.10.5 for Table 22. [v1.10.4 tables](https://github.com/cheek-walnut/sosfu
 python bin/audit.py --validation "$VALIDATION"
 ```
 
+To regenerate the figures from the archived run summaries, install the plotting extra with `python -m pip install ".[plot]"` and use the local validation directory for the MYSTIC comparison. The command writes both themes to `docs/figures` by default. Omit `--validation "$VALIDATION"` to draw the two deep-check figures, and use `--out` to choose a different destination.
+
+```sh
+python bin/figures.py --validation "$VALIDATION"
+```
+
 | Comparison | Source of the Monte Carlo value | Reference or denominator |
 |---|---|---|
 | Figure 1 | Path-weighted mean from [spectral summaries](runs/figure1.csv). | [Engine spectrum](https://github.com/cheek-walnut/sosfuse2/blob/v1.10.5/docs/validation/backward_mc_spectra.csv). |
