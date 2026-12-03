@@ -2,8 +2,10 @@
 
 Run the commands from the source root.
 Use a fresh output directory for each atmosphere, guide and sampling configuration.
-The sweep resumes any existing file with the same cell name. [Sweep runner](bin/sweep.py)
-It compares the run settings and the tree folder name, not the file contents, so a changed tree with the same folder name needs a new output directory.
+The [sweep runner](bin/sweep.py) checks the saved settings and `optics_sha256` before reusing a cell.
+The digest covers the loaded optics for the selected wavelength and absorption variant, so a copied or renamed tree can resume.
+Keep the inputs fixed during each sweep. A changed digest or an older result without a digest requires a fresh output directory.
+Archived summaries can still be read and audited.
 
 ## Offline checks
 
