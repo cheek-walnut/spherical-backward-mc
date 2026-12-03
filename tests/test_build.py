@@ -2,6 +2,9 @@
 import dataclasses
 import importlib.util
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -95,6 +98,58 @@ def test_sweep_cell_is_fixed_size_and_reproducible(tmp_path, monkeypatch, small_
     assert sw.get_optics(WL).albedo == 0.9
     if est == 'T2a':
         assert sw.get_guide(WL).opt is sw.get_optics(WL)
+
+
+@pytest.mark.parametrize('method', ['unguided', 'guided-1pass'])
+def test_resume_checks_effective_optics(tmp_path, monkeypatch, small_guide_grid, method):
+    sw = _sweep()
+    tree = tmp_path / 'original'
+    shutil.copytree(TREE, tree)
+    cache = tmp_path / 'cache'
+    monkeypatch.setenv('SPHERICAL_MC_CACHE', str(cache))
+    args = SimpleNamespace(tree=tree, albedo=ALBEDO, variant='custom', z_obs=.1, estimator=method,
+                           alpha=.3, nodes=16, batch=8, seed=7, out=tmp_path / 'out', paths={93.: 8},
+                           guide_orders=None, floor_mult=1., tag='', stream=None)
+    # A missing variant falls back to the per-wavelength file.
+    fallback = tree / 'wl_00/tau_abs.dat'
+    shutil.copyfile(tree / 'abs_11/wl_00.dat', fallback)
+    sw.init(args)
+    cell = WL, 93., 20.25, .5
+    record = sw.cell(cell)
+    path = args.out / method / sw.cell_filename(*cell, args.seed)
+    original = path.read_bytes()
+    assert len(record['optics_sha256']) == 64
+    if method != 'unguided':
+        shutil.rmtree(cache)
+    args.tree = tree.rename(tmp_path / 'relocated')
+    # Even without a guide cache, parallel resume of an existing cell needs no guide.
+    subprocess.run([sys.executable, str(ROOT / 'bin/sweep.py'), '--jobs', '2', '--tree', str(args.tree),
+                    '--albedo', str(ALBEDO), '--variant', args.variant, '--wl', str(WL), '--sza', '93',
+                    '--estimator', method, '--paths', '8', '--batch', '8', '--seed', '7',
+                    '--out', str(args.out)], check=True)
+    assert not cache.exists()
+    monkeypatch.setattr(sw, 'get_guide', lambda *_: pytest.fail('resume built a guide'))
+    monkeypatch.setattr(sw.estimator, 'run', lambda *_: pytest.fail('resume ran transport'))
+    selected = args.tree / 'abs_custom/wl_00.dat'
+    selected.parent.mkdir()
+    fallback = args.tree / 'wl_00/tau_abs.dat'
+    shutil.copyfile(fallback, selected)
+    rows = np.loadtxt(fallback)
+    rows[0, 1] *= 2
+    np.savetxt(fallback, rows)  # now shadowed by the selected variant
+    sw.init(args)
+    assert sw.cell(cell) == record
+    np.savetxt(selected, rows)
+    sw.init(args)  # new sweep at exactly the same path
+    with pytest.raises(ValueError, match='optics_sha256 differs'):
+        sw.cell(cell)
+    assert path.read_bytes() == original
+    del record['optics_sha256']
+    archived = json.dumps(record)
+    path.write_text(archived)
+    with pytest.raises(ValueError, match='optics_sha256 unrecorded'):
+        sw.cell(cell)
+    assert path.read_text() == archived
 
 
 def test_cache_reloads_intermediate_projection(opt, tmp_path, monkeypatch, small_guide_grid):
