@@ -82,11 +82,16 @@ def optics_key(wl):
     return Path(_settings.tree).resolve(), wl, _settings.albedo, _settings.variant
 
 
-def get_optics(wl):
+def optics_entry(wl):
     key = optics_key(wl)
     if key not in _optics_by_wavelength:
-        _optics_by_wavelength[key] = optics.load(_settings.tree, wl, _settings.albedo, variant=_settings.variant)
+        opt = optics.load(_settings.tree, wl, _settings.albedo, variant=_settings.variant)
+        _optics_by_wavelength[key] = opt, build.optics_hash(opt).hexdigest()
     return _optics_by_wavelength[key]
+
+
+def get_optics(wl):
+    return optics_entry(wl)[0]
 
 
 def get_guide(wl):
@@ -114,8 +119,9 @@ def cell(key):
         raise SystemExit(f'E_PATHS: no path count for SZA {sza:g}')
     if target_paths < 2 or _settings.batch < 1:
         raise ValueError('E_PATHS: at least two paths and a positive batch size are required')
+    opt, optics_sha256 = optics_entry(wl)
     metadata = {
-        'tree': Path(_settings.tree).name, 'variant': _settings.variant, 'albedo': _settings.albedo,
+        'optics_sha256': optics_sha256, 'variant': _settings.variant, 'albedo': _settings.albedo,
         'wl_index': wl, 'sza': sza, 'view_el': el, 'view_az': az, 'z_obs': _settings.z_obs,
         'estimator': _settings.estimator, 'alpha': _settings.alpha, 'nodes': _settings.nodes,
         'guide_orders': _settings.guide_orders, 'floor_mult': _settings.floor_mult, 'tag': _settings.tag,
@@ -130,14 +136,14 @@ def cell(key):
         record = json.loads(existing[0].read_text())
         for field, requested in metadata.items():
             if field not in record:
-                if field in ('batch', 'rng_key'):
+                if field in ('optics_sha256', 'batch', 'rng_key'):
                     raise ValueError(f'E_RESUME_SETTINGS: {field} unrecorded in {existing[0]}; use a fresh output directory')
                 continue
             saved = estimator_name(record[field]) if field == 'estimator' else record[field]
             if saved != requested:
                 raise ValueError(f'E_RESUME_SETTINGS: {field} differs in {existing[0]}; use a fresh output directory')
         return record
-    opt, guide = get_optics(wl), get_guide(wl)
+    guide = get_guide(wl)
     sun, x0, d0 = line_of_sight(opt, sza, z_obs=_settings.z_obs, view_el=el, view_az=az)
     ref = roulette_reference(guide, x0, d0, sun)
     floor = 1e-3 * ref * _settings.floor_mult if guide is not None else 0.
@@ -167,7 +173,7 @@ def cell(key):
     # batch-means standard error with size weights; equal batches give std(ddof=1)/sqrt(B)
     batch_se = (float(np.sqrt((batch_size_array * (batch_mean_array - batch_size_array @ batch_mean_array / n) ** 2).sum()
                               / ((len(batch_mean_array) - 1) * n))) if len(batch_mean_array) > 1 else None)
-    out = dict(**metadata, wavelength_nm=opt.wavelength_nm,
+    out = dict(**metadata, tree=Path(_settings.tree).name, wavelength_nm=opt.wavelength_nm,
                orders=list(estimator.ORDERS) + ['high'], mean=mean.tolist(), se=se.tolist(),
                rse=float(se[0] / mean[0]) if mean[0] else None, nonzero=float((total_scores != 0).mean()),
                top1_share=float(np.sort(total_scores)[-max(n // 100, 1):].sum() / whole), max_share=float(total_scores.max() / whole),
@@ -183,6 +189,7 @@ def cell(key):
 
 def init(args):
     global _settings
+    clear_cache()
     args.estimator = estimator_name(args.estimator)
     _settings = args
 
@@ -227,7 +234,12 @@ def main():
     else:
         with Pool(args.jobs, initializer=init, initargs=(args,)) as pool:
             if args.estimator != 'unguided':
-                for wl, sec in pool.imap_unordered(prebake, wls):
+                pending = set()
+                for wl, sza, el, az in keys:
+                    if wl not in pending and not run_files(Path(args.out), args.estimator,
+                                                           cell_filename(wl, sza, el, az, args.seed), args.tag):
+                        pending.add(wl)
+                for wl, sec in pool.imap_unordered(prebake, sorted(pending)):
                     print(f'guide wl {wl:02d} {sec:.0f}s', flush=True)
             report(pool.imap_unordered(cell, keys))
     print(f'SWEEP_DONE {args.estimator} cells {len(keys)} seconds {time.monotonic() - t:.0f}', flush=True)

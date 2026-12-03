@@ -36,9 +36,9 @@ def main():
                                  z_obs=0.1, estimator=args.estimator, guide_orders=None, floor_mult=1.,
                                  alpha=0.3, nodes=16, batch=4000, paths={'default': paths}, tag='',
                                  stream=int(r['stream']), out=args.out / args.state)
+        sweep.init(cfg)
         for j, seed in enumerate(range(101, 109)):
             cfg.seed = seed
-            sweep.init(cfg)
             rec = sweep.cell((wl, args.sza, el, az))
             y[j] += weights[wl] * rec['mean'][0]
             high[j] += weights[wl] * rec['mean'][rec['orders'].index('high')]
