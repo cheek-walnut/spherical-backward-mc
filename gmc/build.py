@@ -22,10 +22,8 @@ def cache_dir():
     return Path(root) / 'guides'
 
 
-def key(opt, kind, nodes=BAKE_NODES):
-    kind = _KIND_ALIASES.get(kind, kind)
-    if kind not in PASSES:
-        raise ValueError(f'E_GUIDE_KIND: {kind!r}, expected one of {sorted(PASSES)}')
+def optics_hash(opt):
+    """SHA-256 state for the effective optics, also the historical prefix of a guide key."""
     h = hashlib.sha256()
     for name in ('z', 'ext', 'sca', 'mu', 'p11', 'cdf'):
         a = np.ascontiguousarray(getattr(opt, name), dtype='f8')
@@ -34,6 +32,14 @@ def key(opt, kind, nodes=BAKE_NODES):
         h.update(a.tobytes())
     for name in ('albedo', 'depol', 'radius', 'wavelength_nm'):
         h.update(f'{name}={float(getattr(opt, name))!r}'.encode())
+    return h
+
+
+def key(opt, kind, nodes=BAKE_NODES):
+    kind = _KIND_ALIASES.get(kind, kind)
+    if kind not in PASSES:
+        raise ValueError(f'E_GUIDE_KIND: {kind!r}, expected one of {sorted(PASSES)}')
+    h = optics_hash(opt)
     for name in ('EL_EDGES', 'H_NODES', 'CHI_NODES'):
         h.update(np.ascontiguousarray(getattr(guide_mod, name), dtype='f8').tobytes())
     h.update(f'N_AZ={guide_mod.N_AZ} kind={_HASH_TOKENS[kind]} passes={PASSES[kind]} nodes={nodes} v={VERSION}'.encode())
